@@ -1,0 +1,16 @@
+[package]
+name = "sldd"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+object = "0.38"
+clap = { version = "4", features = ["derive", "color"] }
+colored = "3"
+anyhow = "1"
+
+[profile.release]
+opt-level = 3
+strip = true
+lto = true
+codegen-units = 1
