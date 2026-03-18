@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::elf_info::{parse_elf, ElfInfo};
+use crate::elf_info::{ElfInfo, parse_elf};
 
 // --- Public types -------------------------------------------------------------
 
@@ -39,22 +39,22 @@ pub enum Resolution {
 pub struct DepNode {
     /// The `DT_NEEDED` soname as it appears in the parent's dynamic section
     /// (or the `PT_INTERP` path for the dynamic linker itself).
-    pub name:       String,
+    pub name: String,
     pub resolution: Resolution,
     /// Parsed ELF metadata of the resolved file (`None` if not found or unreadable).
-    pub info:       Option<ElfInfo>,
+    pub info: Option<ElfInfo>,
     /// Depth in the BFS tree (`0` = direct dependency of the root binary).
-    pub depth:      usize,
+    pub depth: usize,
 }
 
 /// Result of a complete dependency analysis.
 pub struct Analysis {
     /// All dependency nodes in BFS order.
-    pub nodes:    Vec<DepNode>,
+    pub nodes: Vec<DepNode>,
     /// Parsed metadata of the root (input) binary.
-    pub root:     ElfInfo,
+    pub root: ElfInfo,
     /// Names of libraries that could not be resolved.
-    pub missing:  Vec<String>,
+    pub missing: Vec<String>,
     /// Non-fatal warnings accumulated during resolution.
     pub warnings: Vec<String>,
 }
@@ -62,22 +62,22 @@ pub struct Analysis {
 /// Options controlling resolution behavior.
 pub struct Options {
     /// Include transitive (recursive) dependencies, not just direct ones.
-    pub transitive:           bool,
+    pub transitive: bool,
     /// Honor `LD_LIBRARY_PATH` from the environment (emitted as a warning).
-    pub use_ld_library_path:  bool,
+    pub use_ld_library_path: bool,
     /// Consult `/etc/ld.so.cache` during resolution.
-    pub use_ld_so_cache:      bool,
+    pub use_ld_so_cache: bool,
     /// Extra search directories injected by the user (`--search-dir`).
-    pub extra_paths:          Vec<PathBuf>,
+    pub extra_paths: Vec<PathBuf>,
 }
 
 impl Default for Options {
     fn default() -> Self {
         Self {
-            transitive:          true,
+            transitive: true,
             use_ld_library_path: true,
-            use_ld_so_cache:     true,
-            extra_paths:         Vec::new(),
+            use_ld_so_cache: true,
+            extra_paths: Vec::new(),
         }
     }
 }
@@ -86,15 +86,19 @@ impl Default for Options {
 
 /// Analyse all dependencies of `binary_path`.
 pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
-    let root = parse_elf(binary_path)
-        .with_context(|| format!("failed to parse '{}'", binary_path.display()))?;
+    let root = parse_elf(binary_path).with_context(|| {
+        format!("failed to parse '{}'", binary_path.display())
+    })?;
 
     if root.is_static {
         return Ok(Analysis {
-            nodes:   Vec::new(),
+            nodes: Vec::new(),
             root,
             missing: Vec::new(),
-            warnings: vec!["Binary is statically linked — no shared library dependencies.".into()],
+            warnings: vec![
+                "Binary is statically linked — no shared library dependencies."
+                    .into(),
+            ],
         });
     }
 
@@ -107,8 +111,11 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
                 warnings.push(format!(
                     "LD_LIBRARY_PATH is set ({v}); results may differ on other systems"
                 ));
-                v.split(':').filter(|s| !s.is_empty()).map(PathBuf::from).collect()
-            }
+                v.split(':')
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .collect()
+            },
             _ => Vec::new(),
         }
     } else {
@@ -125,38 +132,63 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
     // -- BFS over the dependency graph ----------------------------------------
     // Queue items: (soname, parent_rpath, parent_runpath, depth)
     type QueueItem = (String, Vec<PathBuf>, Vec<PathBuf>, usize);
-    let mut queue:   VecDeque<QueueItem> = VecDeque::new();
-    let mut visited: HashSet<String>     = HashSet::new();
-    let mut nodes:   Vec<DepNode>        = Vec::new();
-    let mut missing: Vec<String>         = Vec::new();
+    let mut queue: VecDeque<QueueItem> = VecDeque::new();
+    let mut visited: HashSet<String> = HashSet::new();
+    let mut nodes: Vec<DepNode> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
 
     // The dynamic linker (PT_INTERP) is always the first "dependency" we emit,
     // even though it is not listed in DT_NEEDED
     if let Some(ref interp) = root.interpreter {
-        let name     = interp.to_string_lossy().into_owned();
+        let name = interp.to_string_lossy().into_owned();
         let resolved = resolve_interp(interp);
         if matches!(resolved, Resolution::NotFound) {
             missing.push(name.clone());
         }
-        let info = if let Resolution::Found(ref p) = resolved { parse_elf(p).ok() } else { None };
-        nodes.push(DepNode { name: name.clone(), resolution: resolved, info, depth: 0 });
+        let info = if let Resolution::Found(ref p) = resolved {
+            parse_elf(p).ok()
+        } else {
+            None
+        };
+        nodes.push(DepNode {
+            name: name.clone(),
+            resolution: resolved,
+            info,
+            depth: 0,
+        });
         visited.insert(name);
     }
 
     // Seed with the root binary's direct DT_NEEDED entries
-    let root_rpath:   Vec<PathBuf> = root.rpath.iter().map(PathBuf::from).collect();
-    let root_runpath: Vec<PathBuf> = root.runpath.iter().map(PathBuf::from).collect();
+    let root_rpath: Vec<PathBuf> =
+        root.rpath.iter().map(PathBuf::from).collect();
+    let root_runpath: Vec<PathBuf> =
+        root.runpath.iter().map(PathBuf::from).collect();
     for dep in &root.needed {
         if !visited.contains(dep) {
-            queue.push_back((dep.clone(), root_rpath.clone(), root_runpath.clone(), 0));
+            queue.push_back((
+                dep.clone(),
+                root_rpath.clone(),
+                root_runpath.clone(),
+                0,
+            ));
         }
     }
 
-    while let Some((name, parent_rpath, parent_runpath, depth)) = queue.pop_front() {
-        if visited.contains(&name) { continue; }
+    while let Some((name, parent_rpath, parent_runpath, depth)) =
+        queue.pop_front()
+    {
+        if visited.contains(&name) {
+            continue;
+        }
         visited.insert(name.clone());
 
-        let search = search_dirs(&parent_rpath, &ld_lib_path, &parent_runpath, &opts.extra_paths);
+        let search = search_dirs(
+            &parent_rpath,
+            &ld_lib_path,
+            &parent_runpath,
+            &opts.extra_paths,
+        );
         let resolution = resolve_library(&name, &search, &ld_cache);
 
         if matches!(resolution, Resolution::NotFound) {
@@ -165,30 +197,52 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
 
         let info: Option<ElfInfo> = match &resolution {
             Resolution::Found(p) => match parse_elf(p) {
-                Ok(i)  => Some(i),
+                Ok(i) => Some(i),
                 Err(e) => {
-                    warnings.push(format!("warning: cannot parse '{}': {e}", p.display()));
+                    warnings.push(format!(
+                        "warning: cannot parse '{}': {e}",
+                        p.display()
+                    ));
                     None
-                }
+                },
             },
             Resolution::NotFound => None,
         };
 
         // Enqueue this library's own dependencies for transitive resolution
-        if opts.transitive && let Some(ref lib_info) = info {
-            let lib_rpath:   Vec<PathBuf> = lib_info.rpath.iter().map(PathBuf::from).collect();
-            let lib_runpath: Vec<PathBuf> = lib_info.runpath.iter().map(PathBuf::from).collect();
+        if opts.transitive
+            && let Some(ref lib_info) = info
+        {
+            let lib_rpath: Vec<PathBuf> =
+                lib_info.rpath.iter().map(PathBuf::from).collect();
+            let lib_runpath: Vec<PathBuf> =
+                lib_info.runpath.iter().map(PathBuf::from).collect();
             for sub in &lib_info.needed {
                 if !visited.contains(sub) {
-                    queue.push_back((sub.clone(), lib_rpath.clone(), lib_runpath.clone(), depth + 1));
+                    queue.push_back((
+                        sub.clone(),
+                        lib_rpath.clone(),
+                        lib_runpath.clone(),
+                        depth + 1,
+                    ));
                 }
             }
         }
 
-        nodes.push(DepNode { name, resolution, info, depth });
+        nodes.push(DepNode {
+            name,
+            resolution,
+            info,
+            depth,
+        });
     }
 
-    Ok(Analysis { nodes, root, missing, warnings })
+    Ok(Analysis {
+        nodes,
+        root,
+        missing,
+        warnings,
+    })
 }
 
 // --- Search order -------------------------------------------------------------
@@ -202,10 +256,10 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
 ///   4. Extra paths supplied by the user
 ///   5. Hard-coded default system paths
 fn search_dirs(
-    rpath:          &[PathBuf],
+    rpath: &[PathBuf],
     ld_library_path: &[PathBuf],
-    runpath:         &[PathBuf],
-    extra:           &[PathBuf],
+    runpath: &[PathBuf],
+    extra: &[PathBuf],
 ) -> Vec<PathBuf> {
     /// Default library search paths consulted when nothing else matches.
     const DEFAULTS: &[&str] = &[
@@ -227,7 +281,11 @@ fn search_dirs(
     ];
 
     let mut dirs = Vec::with_capacity(
-        rpath.len() + ld_library_path.len() + runpath.len() + extra.len() + DEFAULTS.len()
+        rpath.len()
+            + ld_library_path.len()
+            + runpath.len()
+            + extra.len()
+            + DEFAULTS.len(),
     );
     dirs.extend_from_slice(rpath);
     dirs.extend_from_slice(ld_library_path);
@@ -242,7 +300,9 @@ fn search_dirs(
 /// Resolve `PT_INTERP` — it is an absolute path; we just check existence.
 fn resolve_interp(interp: &Path) -> Resolution {
     if interp.exists() {
-        Resolution::Found(fs::canonicalize(interp).unwrap_or_else(|_| interp.to_path_buf()))
+        Resolution::Found(
+            fs::canonicalize(interp).unwrap_or_else(|_| interp.to_path_buf()),
+        )
     } else {
         Resolution::NotFound
     }
@@ -250,15 +310,17 @@ fn resolve_interp(interp: &Path) -> Resolution {
 
 /// Resolve a `DT_NEEDED` soname to an absolute path.
 fn resolve_library(
-    name:   &str,
+    name: &str,
     search: &[PathBuf],
-    cache:  &HashMap<String, PathBuf>,
+    cache: &HashMap<String, PathBuf>,
 ) -> Resolution {
     // Absolute path (rare but valid)
     if name.starts_with('/') {
         let p = Path::new(name);
         return if p.exists() {
-            Resolution::Found(fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
+            Resolution::Found(
+                fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()),
+            )
         } else {
             Resolution::NotFound
         };
@@ -270,7 +332,7 @@ fn resolve_library(
         let candidate = dir.join(name);
         if candidate.exists() {
             return Resolution::Found(
-                fs::canonicalize(&candidate).unwrap_or(candidate)
+                fs::canonicalize(&candidate).unwrap_or(candidate),
             );
         }
         // Fuzzy soname match: e.g. `libm.so.6` vs `libm.so.6.2.1`
@@ -280,9 +342,11 @@ fn resolve_library(
     }
 
     // Fall back to `/etc/ld.so.cache`
-    if let Some(cached) = cache.get(name) && cached.exists() {
+    if let Some(cached) = cache.get(name)
+        && cached.exists()
+    {
         return Resolution::Found(
-            fs::canonicalize(cached).unwrap_or_else(|_| cached.clone())
+            fs::canonicalize(cached).unwrap_or_else(|_| cached.clone()),
         );
     }
 
@@ -325,26 +389,32 @@ fn soname_glob(dir: &Path, name: &str) -> Option<PathBuf> {
 //                   [16..24] hwcap    u64
 //   48+24*N  ...   string table (null-terminated C strings).
 
-const CACHE_MAGIC:  &[u8] = b"glibc-ld.so.cache1.1";
-const CACHE_HDR:    usize = 48;
-const CACHE_ENTRY:  usize = 24;
+const CACHE_MAGIC: &[u8] = b"glibc-ld.so.cache1.1";
+const CACHE_HDR: usize = 48;
+const CACHE_ENTRY: usize = 24;
 
 fn parse_ld_so_cache() -> Option<HashMap<String, PathBuf>> {
     let data = fs::read("/etc/ld.so.cache").ok()?;
-    if !data.starts_with(CACHE_MAGIC) { return None; }
+    if !data.starts_with(CACHE_MAGIC) {
+        return None;
+    }
 
     let nlibs = u32_le(&data, 20)? as usize;
-    let entries_end = CACHE_HDR.checked_add(nlibs.checked_mul(CACHE_ENTRY)?)? ;
-    if data.len() < entries_end { return None; }
+    let entries_end = CACHE_HDR.checked_add(nlibs.checked_mul(CACHE_ENTRY)?)?;
+    if data.len() < entries_end {
+        return None;
+    }
 
     let strtab = &data[entries_end..];
     let mut map = HashMap::with_capacity(nlibs);
 
     for i in 0..nlibs {
-        let base    = CACHE_HDR + i * CACHE_ENTRY;
+        let base = CACHE_HDR + i * CACHE_ENTRY;
         let key_off = u32_le(&data, base + 4)? as usize;
         let val_off = u32_le(&data, base + 8)? as usize;
-        if let (Some(k), Some(v)) = (cstr_raw(strtab, key_off), cstr_raw(strtab, val_off)) {
+        if let (Some(k), Some(v)) =
+            (cstr_raw(strtab, key_off), cstr_raw(strtab, val_off))
+        {
             map.insert(k, PathBuf::from(v));
         }
     }
@@ -360,7 +430,9 @@ fn u32_le(data: &[u8], off: usize) -> Option<u32> {
 
 fn cstr_raw(data: &[u8], offset: usize) -> Option<String> {
     let slice = data.get(offset..)?;
-    let end   = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
-    if end == 0 { return None; }
+    let end = slice.iter().position(|&b| b == 0).unwrap_or(slice.len());
+    if end == 0 {
+        return None;
+    }
     String::from_utf8(slice[..end].to_vec()).ok()
 }

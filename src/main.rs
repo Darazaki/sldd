@@ -90,11 +90,15 @@ fn main() {
     let cli = Cli::parse();
 
     let binary_path = match std::fs::canonicalize(&cli.binary) {
-        Ok(p)  => p,
+        Ok(p) => p,
         Err(e) => {
-            eprintln!("{}: {}: {e}", "error".red().bold(), cli.binary.display());
+            eprintln!(
+                "{}: {}: {e}",
+                "error".red().bold(),
+                cli.binary.display()
+            );
             process::exit(2);
-        }
+        },
     };
 
     let opts = Options {
@@ -109,11 +113,15 @@ fn main() {
         Err(e) => {
             eprintln!("{}: {e:#}", "error".red().bold());
             process::exit(2);
-        }
+        },
     }
 }
 
-fn run(binary_path: &std::path::Path, cli: &Cli, opts: &Options) -> Result<i32> {
+fn run(
+    binary_path: &std::path::Path,
+    cli: &Cli,
+    opts: &Options,
+) -> Result<i32> {
     let analysis = resolver::analyse(binary_path, opts)?;
 
     let is_tty = std::io::stdout().is_terminal();
@@ -189,7 +197,9 @@ fn print_human(analysis: &Analysis, cli: &Cli, binary_path: &std::path::Path) {
     // Dependency lines
     let mut prev_depth: Option<usize> = None;
     for node in &analysis.nodes {
-        if cli.direct_only && node.depth > 0 { continue; }
+        if cli.direct_only && node.depth > 0 {
+            continue;
+        }
 
         // Print section header when we transition from direct to transitive deps
         if prev_depth == Some(0) && node.depth > 0 {
@@ -200,7 +210,8 @@ fn print_human(analysis: &Analysis, cli: &Cli, binary_path: &std::path::Path) {
         let indent = '\t';
         match &node.resolution {
             Resolution::Found(path) => {
-                let sub_count = node.info.as_ref().map_or(0, |i| i.needed.len());
+                let sub_count =
+                    node.info.as_ref().map_or(0, |i| i.needed.len());
                 let annotation = if sub_count > 0 && !cli.direct_only {
                     format!("  (+{sub_count})").dimmed().to_string()
                 } else {
@@ -214,7 +225,7 @@ fn print_human(analysis: &Analysis, cli: &Cli, binary_path: &std::path::Path) {
                     path.display().to_string().green(),
                     annotation,
                 );
-            }
+            },
             Resolution::NotFound => {
                 println!(
                     "{}{} {} {}",
@@ -223,12 +234,14 @@ fn print_human(analysis: &Analysis, cli: &Cli, binary_path: &std::path::Path) {
                     "=>".dimmed(),
                     "not found".red().bold(),
                 );
-            }
+            },
         }
     }
 
     // Summary
-    let found = analysis.nodes.iter()
+    let found = analysis
+        .nodes
+        .iter()
         .filter(|n| matches!(n.resolution, Resolution::Found(_)))
         .count();
     let total = analysis.nodes.len();
@@ -259,7 +272,9 @@ fn print_human(analysis: &Analysis, cli: &Cli, binary_path: &std::path::Path) {
 fn print_porcelain(analysis: &Analysis) {
     for node in &analysis.nodes {
         match &node.resolution {
-            Resolution::Found(p) => println!("{} => {}", node.name, p.display()),
+            Resolution::Found(p) => {
+                println!("{} => {}", node.name, p.display())
+            },
             Resolution::NotFound => println!("{} => NOT FOUND", node.name),
         }
     }
@@ -269,16 +284,20 @@ fn print_porcelain(analysis: &Analysis) {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
     use crate::elf_info::parse_elf;
-    use crate::resolver::{analyse, Options, Resolution};
+    use crate::resolver::{Options, Resolution, analyse};
+    use std::path::{Path, PathBuf};
 
-    fn default_opts() -> Options { Options::default() }
+    fn default_opts() -> Options {
+        Options::default()
+    }
 
     fn find(name: &str) -> Option<PathBuf> {
         for dir in &["/usr/bin", "/bin", "/usr/sbin", "/sbin"] {
             let p = PathBuf::from(dir).join(name);
-            if p.exists() { return Some(p); }
+            if p.exists() {
+                return Some(p);
+            }
         }
         None
     }
@@ -292,8 +311,11 @@ mod tests {
         assert_eq!(info.machine, "x86-64");
         assert!(info.is_64bit);
         assert!(!info.is_static);
-        assert!(info.needed.iter().any(|n| n.starts_with("libc")),
-            "ls must depend on libc; got {:?}", info.needed);
+        assert!(
+            info.needed.iter().any(|n| n.starts_with("libc")),
+            "ls must depend on libc; got {:?}",
+            info.needed
+        );
         assert!(info.interpreter.is_some(), "ls must have PT_INTERP");
     }
 
@@ -302,8 +324,10 @@ mod tests {
         let Some(ls) = find("ls") else { return };
         let info = parse_elf(&ls).unwrap();
         let interp = info.interpreter.unwrap().to_string_lossy().into_owned();
-        assert!(interp.contains("ld-linux") || interp.contains("ld.so"),
-            "unexpected interpreter: {interp}");
+        assert!(
+            interp.contains("ld-linux") || interp.contains("ld.so"),
+            "unexpected interpreter: {interp}"
+        );
     }
 
     #[test]
@@ -360,7 +384,8 @@ mod tests {
         let tmp = std::env::temp_dir().join("sldd-test-truncated.elf");
         let mut b = vec![0u8; 64];
         b[..4].copy_from_slice(b"\x7fELF");
-        b[4] = 2; b[5] = 1; // 64-bit LE
+        b[4] = 2;
+        b[5] = 1; // 64-bit LE
         std::fs::write(&tmp, &b).unwrap();
         let _ = parse_elf(&tmp); // must not panic
         std::fs::remove_file(&tmp).ok();
@@ -371,7 +396,9 @@ mod tests {
         let tmp = std::env::temp_dir().join("sldd-test-fuzz.elf");
         let mut b = vec![0u8; 4096];
         b[..4].copy_from_slice(b"\x7fELF");
-        for (i, x) in b[4..].iter_mut().enumerate() { *x = ((i * 31 + 7) % 251) as u8; }
+        for (i, x) in b[4..].iter_mut().enumerate() {
+            *x = ((i * 31 + 7) % 251) as u8;
+        }
         std::fs::write(&tmp, &b).unwrap();
         let _ = parse_elf(&tmp); // must not panic
         std::fs::remove_file(&tmp).ok();
@@ -387,7 +414,7 @@ mod tests {
         for node in &a.nodes {
             if let Resolution::Found(p) = &node.resolution {
                 assert!(p.is_absolute(), "path not absolute: {}", p.display());
-                assert!(p.exists(),      "path does not exist: {}", p.display());
+                assert!(p.exists(), "path does not exist: {}", p.display());
             }
         }
     }
@@ -396,15 +423,26 @@ mod tests {
     fn analyse_includes_interpreter() {
         let Some(ls) = find("ls") else { return };
         let a = analyse(&ls, &default_opts()).unwrap();
-        assert!(a.nodes.iter().any(|n| n.name.contains("ld")),
-            "dynamic linker should appear in output");
+        assert!(
+            a.nodes.iter().any(|n| n.name.contains("ld")),
+            "dynamic linker should appear in output"
+        );
     }
 
     #[test]
     fn analyse_transitive_geq_direct() {
-        let Some(py) = find("python3").or_else(|| find("python3.12")) else { return };
-        let direct = analyse(&py, &Options { transitive: false, ..Default::default() }).unwrap();
-        let trans  = analyse(&py, &default_opts()).unwrap();
+        let Some(py) = find("python3").or_else(|| find("python3.12")) else {
+            return;
+        };
+        let direct = analyse(
+            &py,
+            &Options {
+                transitive: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let trans = analyse(&py, &default_opts()).unwrap();
         assert!(trans.nodes.len() >= direct.nodes.len());
     }
 
@@ -414,7 +452,11 @@ mod tests {
         let a = analyse(&ls, &default_opts()).unwrap();
         let mut seen = std::collections::HashSet::new();
         for node in &a.nodes {
-            assert!(seen.insert(node.name.clone()), "duplicate node: {}", node.name);
+            assert!(
+                seen.insert(node.name.clone()),
+                "duplicate node: {}",
+                node.name
+            );
         }
     }
 
@@ -431,14 +473,18 @@ mod tests {
     fn non_elf_binary_is_never_executed() {
         // Create a shell script that writes a sentinel file if executed.
         let sentinel = std::env::temp_dir().join("sldd-execution-sentinel");
-        let script   = std::env::temp_dir().join("sldd-fake-binary");
+        let script = std::env::temp_dir().join("sldd-fake-binary");
         std::fs::write(
             &script,
             format!("#!/bin/sh\ntouch {}\n", sentinel.display()),
         )
         .unwrap();
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::fs::set_permissions(
+            &script,
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
 
         // Attempting to parse should return an error (not ELF), NOT execute it.
         assert!(parse_elf(&script).is_err());
@@ -452,18 +498,37 @@ mod tests {
 
     #[test]
     fn cache_enabled_resolves_all() {
-        if !Path::new("/etc/ld.so.cache").exists() { return; }
+        if !Path::new("/etc/ld.so.cache").exists() {
+            return;
+        }
         let Some(ls) = find("ls") else { return };
-        let a = analyse(&ls, &Options { use_ld_so_cache: true, transitive: false, ..Default::default() }).unwrap();
+        let a = analyse(
+            &ls,
+            &Options {
+                use_ld_so_cache: true,
+                transitive: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(a.missing.is_empty(), "missing with cache: {:?}", a.missing);
     }
 
     #[test]
     fn cache_disabled_still_finds_libc() {
         let Some(ls) = find("ls") else { return };
-        let a = analyse(&ls, &Options { use_ld_so_cache: false, transitive: false, ..Default::default() }).unwrap();
+        let a = analyse(
+            &ls,
+            &Options {
+                use_ld_so_cache: false,
+                transitive: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         assert!(
-            a.nodes.iter().any(|n| n.name.starts_with("libc") && matches!(n.resolution, Resolution::Found(_))),
+            a.nodes.iter().any(|n| n.name.starts_with("libc")
+                && matches!(n.resolution, Resolution::Found(_))),
             "should find libc without cache"
         );
     }
@@ -477,7 +542,9 @@ mod tests {
         let a = analyse(&ls, &default_opts()).unwrap();
         for node in &a.nodes {
             let line = match &node.resolution {
-                Resolution::Found(p) => format!("{} => {}", node.name, p.display()),
+                Resolution::Found(p) => {
+                    format!("{} => {}", node.name, p.display())
+                },
                 Resolution::NotFound => format!("{} => NOT FOUND", node.name),
             };
             assert!(line.contains(" => "), "malformed porcelain line: {line}");
