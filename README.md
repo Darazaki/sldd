@@ -1,8 +1,8 @@
-# `sldd` - Secure `ldd`
+# `sldd` - Static `ldd`
 
-A secure, static-analysis-only alternative to `ldd(1)` that **never loads or executes the target binary**
+A secure, static-analysis-only alternative to `ldd(1)` that never loads or executes the target binary
 
-## Why sldd?
+## Why `sldd`?
 
 `ldd` works by setting `LD_TRACE_LOADED_OBJECTS=1` and invoking the dynamic
 linker, which loads and runs the binary's `.init` sections. On a malicious
@@ -38,6 +38,6 @@ Exit codes: `0` => all resolved; `1` => missing libraries; `2` = parse error
 
 | Module | Responsibility |
 |---|---|
-| `elf_info.rs` | Read-only ELF byte parsing: `PT_INTERP`, `PT_DYNAMIC`, `DT_NEEDED`, `DT_RPATH`, `DT_RUNPATH`. Supports ELF32/64, LE/BE, all `EM_*` arches. |
-| `resolver.rs` | Replicates `ld.so` search order (RPATH -> `LD_LIBRARY_PATH` -> RUNPATH -> `/etc/ld.so.cache` -> defaults). BFS with cycle detection. Parses `/etc/ld.so.cache` as a binary structure. |
-| `main.rs` | CLI (`clap`), human and porcelain output, 18-test suite. |
+| `elf_info.rs` | Read-only ELF byte parsing: `PT_INTERP`, `PT_DYNAMIC`, `DT_NEEDED`, `DT_RPATH`, `DT_RUNPATH`. Supports ELF32/64, LE/BE, all `EM_*` arches |
+| `resolver.rs` | Replicates `ld.so` search order (RPATH -> `LD_LIBRARY_PATH` -> RUNPATH -> `/etc/ld.so.cache` -> defaults). BFS with cycle detection. Parses `/etc/ld.so.cache` as a binary structure |
+| `main.rs` | CLI (`clap`), human and porcelain output, 18-test suite |

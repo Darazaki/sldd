@@ -207,7 +207,7 @@ fn print_human(analysis: &Analysis, cli: &Cli, binary_path: &std::path::Path) {
         }
         prev_depth = Some(node.depth);
 
-        let indent = '\t';
+        let indent = "        ";
         match &node.resolution {
             Resolution::Found(path) => {
                 let sub_count =
