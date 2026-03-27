@@ -8,6 +8,7 @@ object = "0.38"
 clap = { version = "4", features = ["derive", "color"] }
 colored = "3"
 anyhow = "1"
+num-traits = "0.2.19"
 
 [profile.release]
 opt-level = 3

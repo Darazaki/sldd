@@ -5,14 +5,14 @@
 //!  1. `DT_RPATH` embedded in the *requesting* binary (deprecated)
 //!  2. `LD_LIBRARY_PATH` from the environment
 //!  3. `DT_RUNPATH` embedded in the *requesting* binary
-//!  4. `/etc/ld.so.cache` (parsed as a binary structure — no loader involved)
+//!  4. `/etc/ld.so.cache` (parsed as a binary structure -- no loader involved)
 //!  5. Default system paths: `/lib`, `/lib64`, `/usr/lib`, `/usr/lib64`, ...
 //!
 //! This module reproduces that algorithm through pure filesystem and byte-level
 //! operations. It **never** invokes `dlopen`, `execve`, or any library loader.
 //!
 //! Library resolution is performed breadth-first so that the output order
-//! mirrors what `ldd(1)` would show. Cycle detection (e.g. `libc ↔ ld-linux`)
+//! mirrors what `ldd(1)` would show. Cycle detection (e.g. `libc / ld-linux`)
 //! uses a `HashSet` to guarantee termination.
 
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -92,19 +92,18 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
 
     if root.is_static {
         return Ok(Analysis {
-            nodes: Vec::new(),
+            nodes:    Vec::new(),
             root,
-            missing: Vec::new(),
+            missing:  Vec::new(),
             warnings: vec![
-                "Binary is statically linked — no shared library dependencies."
-                    .into(),
+                "Binary is statically linked -- no shared library dependencies.".into(),
             ],
         });
     }
 
     let mut warnings = Vec::<String>::new();
 
-    // Build `LD_LIBRARY_PATH` list once (it is the same for every lookup)
+    // Build LD_LIBRARY_PATH list once (same for every lookup).
     let ld_lib_path: Vec<PathBuf> = if opts.use_ld_library_path {
         match std::env::var("LD_LIBRARY_PATH") {
             Ok(v) if !v.is_empty() => {
@@ -122,14 +121,14 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
         Vec::new()
     };
 
-    // Parse `/etc/ld.so.cache` once: it is consulted for every lookup
+    // Parse /etc/ld.so.cache once -- consulted for every lookup.
     let ld_cache: HashMap<String, PathBuf> = if opts.use_ld_so_cache {
         parse_ld_so_cache().unwrap_or_default()
     } else {
         HashMap::new()
     };
 
-    // -- BFS over the dependency graph ----------------------------------------
+    // BFS over the dependency graph.
     // Queue items: (soname, parent_rpath, parent_runpath, depth)
     type QueueItem = (String, Vec<PathBuf>, Vec<PathBuf>, usize);
     let mut queue: VecDeque<QueueItem> = VecDeque::new();
@@ -137,8 +136,8 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
     let mut nodes: Vec<DepNode> = Vec::new();
     let mut missing: Vec<String> = Vec::new();
 
-    // The dynamic linker (PT_INTERP) is always the first "dependency" we emit,
-    // even though it is not listed in DT_NEEDED
+    // The dynamic linker (PT_INTERP) is always the first dependency we emit,
+    // even though it is not listed in DT_NEEDED.
     if let Some(ref interp) = root.interpreter {
         let name = interp.to_string_lossy().into_owned();
         let resolved = resolve_interp(interp);
@@ -159,7 +158,7 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
         visited.insert(name);
     }
 
-    // Seed with the root binary's direct DT_NEEDED entries
+    // Seed with the root binary's direct DT_NEEDED entries.
     let root_rpath: Vec<PathBuf> =
         root.rpath.iter().map(PathBuf::from).collect();
     let root_runpath: Vec<PathBuf> =
@@ -209,22 +208,24 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
             Resolution::NotFound => None,
         };
 
-        // Enqueue this library's own dependencies for transitive resolution
-        if opts.transitive
-            && let Some(ref lib_info) = info
-        {
-            let lib_rpath: Vec<PathBuf> =
-                lib_info.rpath.iter().map(PathBuf::from).collect();
-            let lib_runpath: Vec<PathBuf> =
-                lib_info.runpath.iter().map(PathBuf::from).collect();
-            for sub in &lib_info.needed {
-                if !visited.contains(sub) {
-                    queue.push_back((
-                        sub.clone(),
-                        lib_rpath.clone(),
-                        lib_runpath.clone(),
-                        depth + 1,
-                    ));
+        // Enqueue this library's own dependencies for transitive resolution.
+        if opts.transitive {
+            if let Some(ref lib_info) = info {
+                let lib_rpath: Vec<PathBuf> =
+                    lib_info.rpath.iter().map(PathBuf::from).collect();
+                let lib_runpath: Vec<PathBuf> =
+                    lib_info.runpath.iter().map(PathBuf::from).collect();
+                for sub in &lib_info.needed {
+                    if !visited.contains(sub) {
+                        queue.push_back((
+                            sub.clone(),
+                            lib_rpath.clone(),
+                            lib_runpath.clone(),
+                            // saturating_add prevents overflow in a
+                            // pathologically deep (but non-cyclic) graph.
+                            depth.saturating_add(1),
+                        ));
+                    }
                 }
             }
         }
@@ -249,10 +250,10 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
 
 /// Build the ordered search directory list for one library lookup.
 ///
-/// Follows `ld.so(8)` section "Rpath token expansion":
-///   1. `DT_RPATH` of the requesting ELF (deprecated)
-///   2. `LD_LIBRARY_PATH`
-///   3. `DT_RUNPATH` of the requesting ELF
+/// Follows ld.so(8):
+///   1. DT_RPATH of the requesting ELF (deprecated)
+///   2. LD_LIBRARY_PATH
+///   3. DT_RUNPATH of the requesting ELF
 ///   4. Extra paths supplied by the user
 ///   5. Hard-coded default system paths
 fn search_dirs(
@@ -261,7 +262,6 @@ fn search_dirs(
     runpath: &[PathBuf],
     extra: &[PathBuf],
 ) -> Vec<PathBuf> {
-    /// Default library search paths consulted when nothing else matches.
     const DEFAULTS: &[&str] = &[
         "/lib",
         "/lib64",
@@ -297,7 +297,7 @@ fn search_dirs(
 
 // --- Library resolution -------------------------------------------------------
 
-/// Resolve `PT_INTERP` — it is an absolute path; we just check existence.
+/// Resolve PT_INTERP -- it is an absolute path; we just check existence.
 fn resolve_interp(interp: &Path) -> Resolution {
     if interp.exists() {
         Resolution::Found(
@@ -308,13 +308,13 @@ fn resolve_interp(interp: &Path) -> Resolution {
     }
 }
 
-/// Resolve a `DT_NEEDED` soname to an absolute path.
+/// Resolve a DT_NEEDED soname to an absolute path.
 fn resolve_library(
     name: &str,
     search: &[PathBuf],
     cache: &HashMap<String, PathBuf>,
 ) -> Resolution {
-    // Absolute path (rare but valid)
+    // Absolute path (rare but valid).
     if name.starts_with('/') {
         let p = Path::new(name);
         return if p.exists() {
@@ -326,43 +326,52 @@ fn resolve_library(
         };
     }
 
-    // Search explicit directories
+    // Search explicit directories.
     for dir in search {
-        // Exact match
+        // Exact match first -- cheap.
         let candidate = dir.join(name);
         if candidate.exists() {
             return Resolution::Found(
                 fs::canonicalize(&candidate).unwrap_or(candidate),
             );
         }
-        // Fuzzy soname match: e.g. `libm.so.6` vs `libm.so.6.2.1`
+        // Fuzzy soname match: e.g. `libm.so.6` vs `libm.so.6.2.1`.
+        // Only try this if the exact match failed to keep directory scans
+        // proportional to the number of found libraries, not the number of
+        // files in every searched directory.
         if let Some(p) = soname_glob(dir, name) {
             return Resolution::Found(p);
         }
     }
 
-    // Fall back to `/etc/ld.so.cache`
-    if let Some(cached) = cache.get(name)
-        && cached.exists()
-    {
-        return Resolution::Found(
-            fs::canonicalize(cached).unwrap_or_else(|_| cached.clone()),
-        );
+    // Fall back to /etc/ld.so.cache.
+    if let Some(cached) = cache.get(name) {
+        if cached.exists() {
+            return Resolution::Found(
+                fs::canonicalize(cached).unwrap_or_else(|_| cached.clone()),
+            );
+        }
     }
 
     Resolution::NotFound
 }
 
-/// Look for a file in `dir` whose name *starts with* or *is a prefix of* `name`.
+/// Look for a file in `dir` whose name starts with `name` (but not the reverse).
 ///
-/// Handles the common case where the filesystem has `libfoo.so.6.2` but the
-/// `DT_NEEDED` entry says `libfoo.so.6`.
+/// This handles the common case where the filesystem has `libfoo.so.6.2` but
+/// the DT_NEEDED entry says `libfoo.so.6`.
+///
+/// The previous implementation also checked `name.starts_with(fname)`, which
+/// would cause a short filename like `libc.so` on disk to match a DT_NEEDED
+/// entry of `libc.so.6.completely.wrong`. Only the forward direction is correct:
+/// the on-disk name is a versioned extension of the soname, not the other way.
 fn soname_glob(dir: &Path, name: &str) -> Option<PathBuf> {
     let entries = fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
         let fname = entry.file_name();
         let fname = fname.to_string_lossy();
-        if fname.starts_with(name) || name.starts_with(fname.as_ref()) {
+        // Only match if the filename on disk starts with the requested soname.
+        if fname.starts_with(name) {
             let p = entry.path();
             if p.is_file() || p.is_symlink() {
                 return Some(fs::canonicalize(&p).unwrap_or(p));
@@ -378,13 +387,13 @@ fn soname_glob(dir: &Path, name: &str) -> Option<PathBuf> {
 //
 //   Offset  Size  Field
 //   0       20    magic = b"glibc-ld.so.cache1.1"
-//   20       4    nlibs  (u32 LE) — number of entries
-//   24       4    len_strings (u32 LE) — size of string table
+//   20       4    nlibs  (u32 LE) -- number of entries
+//   24       4    len_strings (u32 LE) -- size of string table
 //   28      20    reserved / flags
 //   48    24*N    entry array:
 //                   [0..4]   flags    u32
-//                   [4..8]   key_off  u32 — offset into string table
-//                   [8..12]  val_off  u32 — offset into string table
+//                   [4..8]   key_off  u32 -- offset into string table
+//                   [8..12]  val_off  u32 -- offset into string table
 //                   [12..16] os_ver   u32
 //                   [16..24] hwcap    u64
 //   48+24*N  ...   string table (null-terminated C strings).
