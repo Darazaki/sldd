@@ -1,23 +1,27 @@
 # `sldd` - Static `ldd`
 
-A secure, static-analysis-only alternative to `ldd(1)` that never loads or executes the target binary
+A secure, static-analysis-only alternative to `ldd(1)` for Linux that never loads or executes the target binary
 
 ## Why `sldd`?
 
-`ldd` works by setting `LD_TRACE_LOADED_OBJECTS=1` and invoking the dynamic
-linker, which loads and runs the binary's `.init` sections. On a malicious
-binary this is arbitrary code execution. `sldd` uses pure ELF byte parsing
-instead
+On some Linux systems, `ldd` will try to load the binary through the linker to check what libraries are being loaded.
+That means the library's constructor/destructor may be invoked which could be an issue for untrusted binaries (see "Security" section of `man ldd.1`)
 
-No loader, no `dlopen`, no `execve`
+The goal of `sldd` is to develop an alternative implementation of `ldd` which is known to always be safe to use on unknown binaries and which can also work across different CPU architectures
 
-## Build
+> Note: Right now, `sldd` is beta quality software. If you find a Linux binary which `sldd` doesn't work properly on please open an issue
+
+## Install
 
 ```sh
-cargo build --release
+cargo install --git https://github.com/Darazaki/sldd
 ```
 
+After that, `sldd` should be in your `$PATH`
+
 ## Usage
+
+You can get this output by running `sldd --help`:
 
 ```
 sldd [OPTIONS] <BINARY>
@@ -33,11 +37,3 @@ Options:
 ```
 
 Exit codes: `0` => all resolved; `1` => missing libraries; `2` = parse error
-
-## Architecture
-
-| Module | Responsibility |
-|---|---|
-| `elf_info.rs` | Read-only ELF byte parsing: `PT_INTERP`, `PT_DYNAMIC`, `DT_NEEDED`, `DT_RPATH`, `DT_RUNPATH`. Supports ELF32/64, LE/BE, all `EM_*` arches |
-| `resolver.rs` | Replicates `ld.so` search order (RPATH -> `LD_LIBRARY_PATH` -> RUNPATH -> `/etc/ld.so.cache` -> defaults). BFS with cycle detection. Parses `/etc/ld.so.cache` as a binary structure |
-| `main.rs` | CLI (`clap`), human and porcelain output, 18-test suite |
