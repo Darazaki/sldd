@@ -5,7 +5,7 @@
 //!  1. `DT_RPATH` embedded in the *requesting* binary (deprecated)
 //!  2. `LD_LIBRARY_PATH` from the environment
 //!  3. `DT_RUNPATH` embedded in the *requesting* binary
-//!  4. `/etc/ld.so.cache` (parsed as a binary structure -- no loader involved)
+//!  4. `/etc/ld.so.cache` (parsed as a binary structure => no loader involved)
 //!  5. Default system paths: `/lib`, `/lib64`, `/usr/lib`, `/usr/lib64`, ...
 //!
 //! This module reproduces that algorithm through pure filesystem and byte-level
@@ -21,7 +21,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 
-use crate::elf_info::{ElfInfo, parse_elf};
+use crate::elf_info::{ElfInfo, Limits, parse_elf};
 
 // --- Public types -------------------------------------------------------------
 
@@ -69,6 +69,8 @@ pub struct Options {
     pub use_ld_so_cache: bool,
     /// Extra search directories injected by the user (`--search-dir`).
     pub extra_paths: Vec<PathBuf>,
+    /// Size and count limits applied during ELF parsing
+    pub limits: Limits,
 }
 
 impl Default for Options {
@@ -78,6 +80,7 @@ impl Default for Options {
             use_ld_library_path: true,
             use_ld_so_cache: true,
             extra_paths: Vec::new(),
+            limits: Limits::default(),
         }
     }
 }
@@ -86,7 +89,7 @@ impl Default for Options {
 
 /// Analyse all dependencies of `binary_path`.
 pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
-    let root = parse_elf(binary_path).with_context(|| {
+    let root = parse_elf(binary_path, &opts.limits).with_context(|| {
         format!("failed to parse '{}'", binary_path.display())
     })?;
 
@@ -96,7 +99,7 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
             root,
             missing:  Vec::new(),
             warnings: vec![
-                "Binary is statically linked -- no shared library dependencies.".into(),
+                "Binary is statically linked => no shared library dependencies.".into(),
             ],
         });
     }
@@ -121,7 +124,7 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
         Vec::new()
     };
 
-    // Parse /etc/ld.so.cache once -- consulted for every lookup.
+    // Parse /etc/ld.so.cache once. Consulted for every lookup.
     let ld_cache: HashMap<String, PathBuf> = if opts.use_ld_so_cache {
         parse_ld_so_cache().unwrap_or_default()
     } else {
@@ -145,7 +148,7 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
             missing.push(name.clone());
         }
         let info = if let Resolution::Found(ref p) = resolved {
-            parse_elf(p).ok()
+            parse_elf(p, &opts.limits).ok()
         } else {
             None
         };
@@ -195,7 +198,7 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
         }
 
         let info: Option<ElfInfo> = match &resolution {
-            Resolution::Found(p) => match parse_elf(p) {
+            Resolution::Found(p) => match parse_elf(p, &opts.limits) {
                 Ok(i) => Some(i),
                 Err(e) => {
                     warnings.push(format!(
@@ -248,7 +251,7 @@ pub fn analyse(binary_path: &Path, opts: &Options) -> Result<Analysis> {
 
 // --- Search order -------------------------------------------------------------
 
-/// Build the ordered search directory list for one library lookup.
+/// Build the ordered search directory list for one library lookup
 ///
 /// Follows ld.so(8):
 ///   1. DT_RPATH of the requesting ELF (deprecated)
@@ -297,7 +300,7 @@ fn search_dirs(
 
 // --- Library resolution -------------------------------------------------------
 
-/// Resolve PT_INTERP -- it is an absolute path; we just check existence.
+/// Resolve PT_INTERP: it is an absolute path; we just check existence
 fn resolve_interp(interp: &Path) -> Resolution {
     if interp.exists() {
         Resolution::Found(
@@ -308,7 +311,7 @@ fn resolve_interp(interp: &Path) -> Resolution {
     }
 }
 
-/// Resolve a DT_NEEDED soname to an absolute path.
+/// Resolve a DT_NEEDED soname to an absolute path
 fn resolve_library(
     name: &str,
     search: &[PathBuf],
@@ -326,9 +329,9 @@ fn resolve_library(
         };
     }
 
-    // Search explicit directories.
+    // Search explicit directories
     for dir in search {
-        // Exact match first -- cheap.
+        // Exact match first => cheap
         let candidate = dir.join(name);
         if candidate.exists() {
             return Resolution::Found(
@@ -387,13 +390,13 @@ fn soname_glob(dir: &Path, name: &str) -> Option<PathBuf> {
 //
 //   Offset  Size  Field
 //   0       20    magic = b"glibc-ld.so.cache1.1"
-//   20       4    nlibs  (u32 LE) -- number of entries
-//   24       4    len_strings (u32 LE) -- size of string table
+//   20       4    nlibs  (u32 LE) => number of entries
+//   24       4    len_strings (u32 LE) => size of string table
 //   28      20    reserved / flags
 //   48    24*N    entry array:
 //                   [0..4]   flags    u32
-//                   [4..8]   key_off  u32 -- offset into string table
-//                   [8..12]  val_off  u32 -- offset into string table
+//                   [4..8]   key_off  u32 => offset into string table
+//                   [8..12]  val_off  u32 => offset into string table
 //                   [12..16] os_ver   u32
 //                   [16..24] hwcap    u64
 //   48+24*N  ...   string table (null-terminated C strings).

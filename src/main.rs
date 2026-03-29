@@ -10,22 +10,6 @@
 //! This makes it safe to use on untrusted or malicious binaries, firmware
 //! images, and cross-architecture binaries where the target interpreter is not
 //! installed on the analysis host.
-//!
-//! # Usage
-//!
-//! ```text
-//! sldd [OPTIONS] <BINARY>
-//!
-//! Options:
-//!   -v, --verbose           Show raw ELF metadata (DT_NEEDED, RPATH, PT_INTERP)
-//!   -d, --direct-only       Show only direct dependencies (no transitive graph)
-//!   -L, --search-dir <DIR>  Additional library search directory (repeatable)
-//!       --no-cache          Do not consult /etc/ld.so.cache
-//!       --no-ld-path        Do not honour LD_LIBRARY_PATH
-//!       --porcelain         Machine-readable output: "name => /path" per line
-//!   -h, --help              Print help
-//!   -V, --version           Print version
-//! ```
 
 mod elf_info;
 mod resolver;
@@ -35,10 +19,25 @@ use std::path::PathBuf;
 use std::process;
 
 use anyhow::Result;
+use bytesize::ByteSize;
 use clap::Parser;
 use colored::*;
 
+use elf_info::Limits;
 use resolver::{Analysis, Options, Resolution};
+
+// --- Exit codes --------------------------------------------------------------
+
+/// All resolved successfully
+const EXIT_OK:             i32 = 0;
+/// One or more libraries could not be found
+const EXIT_MISSING:        i32 = 1;
+/// Parse or I/O error
+const EXIT_PARSE_ERROR:    i32 = 2;
+/// A size limit was exceeded, output would be incomplete and misleading
+const EXIT_LIMIT_EXCEEDED: i32 = 3;
+
+use elf_info::LimitExceeded;
 
 // --- CLI definition -----------------------------------------------------------
 
@@ -50,8 +49,8 @@ use resolver::{Analysis, Options, Resolution};
 #[command(
     name = "sldd",
     version,
-    about = "Secure static-analysis alternative to ldd - no code execution",
-    after_help = "Exit codes: 0 = all resolved; 1 = missing libraries; 2 = parse error"
+    about = "A safe static-analysis-only alternative to Linux's ldd tool",
+    after_help = "Exit codes: 0 = all resolved; 1 = missing libraries; 2 = parse error; 3 = size limit exceeded"
 )]
 struct Cli {
     /// ELF binary or shared library to analyse.
@@ -82,6 +81,30 @@ struct Cli {
     /// Machine-readable output: one "name => /path" (or "NOT FOUND") per line.
     #[arg(long = "porcelain")]
     porcelain: bool,
+
+    /// Maximum size of the PT_INTERP segment (default: 4K).
+    /// Accepts unit suffixes: 512, 4K, 1M, 2G, etc.
+    #[arg(long = "limit-interp", value_name = "SIZE", default_value_t = ByteSize(elf_info::DEFAULT_MAX_INTERP_SIZE as u64))]
+    limit_interp: ByteSize,
+
+    /// Maximum size of the PT_DYNAMIC segment (default: 1M).
+    /// Accepts unit suffixes: 512, 4K, 1M, 2G, etc.
+    #[arg(long = "limit-dynamic", value_name = "SIZE", default_value_t = ByteSize(elf_info::DEFAULT_MAX_DYNAMIC_SIZE as u64))]
+    limit_dynamic: ByteSize,
+
+    /// Maximum size of the dynamic string table (default: 32M).
+    /// Accepts unit suffixes: 512, 4K, 1M, 2G, etc.
+    #[arg(long = "limit-strtab", value_name = "SIZE", default_value_t = ByteSize(elf_info::DEFAULT_MAX_STRTAB_SIZE as u64))]
+    limit_strtab: ByteSize,
+
+    /// Maximum size of the section header table (default: 8M).
+    /// Accepts unit suffixes: 512, 4K, 1M, 2G, etc.
+    #[arg(long = "limit-shdrs", value_name = "SIZE", default_value_t = ByteSize(elf_info::DEFAULT_MAX_SHDRS_SIZE as u64))]
+    limit_shdrs: ByteSize,
+
+    /// Maximum number of DT_NEEDED entries (default: 1024).
+    #[arg(long = "limit-needed", value_name = "COUNT", default_value_t = elf_info::DEFAULT_MAX_NEEDED)]
+    limit_needed: usize,
 }
 
 // --- Entry point --------------------------------------------------------------
@@ -97,8 +120,16 @@ fn main() {
                 "error".red().bold(),
                 cli.binary.display()
             );
-            process::exit(2);
+            process::exit(EXIT_PARSE_ERROR);
         },
+    };
+
+    let limits = Limits {
+        max_interp_size:  cli.limit_interp.0 as usize,
+        max_dynamic_size: cli.limit_dynamic.0 as usize,
+        max_strtab_size:  cli.limit_strtab.0 as usize,
+        max_shdrs_size:   cli.limit_shdrs.0 as usize,
+        max_needed:       cli.limit_needed,
     };
 
     let opts = Options {
@@ -106,13 +137,22 @@ fn main() {
         use_ld_library_path: !cli.no_ld_path,
         use_ld_so_cache: !cli.no_cache,
         extra_paths: cli.search_dirs.clone(),
+        limits,
     };
 
     match run(&binary_path, &cli, &opts) {
         Ok(exit_code) => process::exit(exit_code),
         Err(e) => {
             eprintln!("{}: {e:#}", "error".red().bold());
-            process::exit(2);
+            // Use a distinct exit code when a size limit was exceeded so that
+            // callers can distinguish "file could not be analysed safely" from
+            // "file was malformed / unreadable"
+            let code = if e.chain().any(|c| c.is::<LimitExceeded>()) {
+                EXIT_LIMIT_EXCEEDED
+            } else {
+                EXIT_PARSE_ERROR
+            };
+            process::exit(code);
         },
     }
 }
@@ -131,7 +171,7 @@ fn run(
         print_human(&analysis, cli, binary_path);
     }
 
-    Ok(if analysis.missing.is_empty() { 0 } else { 1 })
+    Ok(if analysis.missing.is_empty() { EXIT_OK } else { EXIT_MISSING })
 }
 
 // --- Human-readable output ----------------------------------------------------
@@ -250,12 +290,12 @@ fn print_human(analysis: &Analysis, cli: &Cli, binary_path: &std::path::Path) {
     if analysis.missing.is_empty() {
         println!(
             "  {}  {found}/{total} libraries resolved",
-            "✓".green().bold(),
+            "\u{2713}".green().bold(),
         );
     } else {
         println!(
             "  {}  {found}/{total} libraries resolved. {} missing: {}",
-            "✗".red().bold(),
+            "\u{2717}".red().bold(),
             analysis.missing.len(),
             analysis.missing.join(", ").red(),
         );
@@ -307,7 +347,7 @@ mod tests {
     #[test]
     fn parse_ls_fields() {
         let Some(ls) = find("ls") else { return };
-        let info = parse_elf(&ls).expect("parse ls");
+        let info = parse_elf(&ls, &crate::elf_info::Limits::default()).expect("parse ls");
         assert_eq!(info.machine, "x86-64");
         assert!(info.is_64bit);
         assert!(!info.is_static);
@@ -322,7 +362,7 @@ mod tests {
     #[test]
     fn parse_interpreter_path() {
         let Some(ls) = find("ls") else { return };
-        let info = parse_elf(&ls).unwrap();
+        let info = parse_elf(&ls, &crate::elf_info::Limits::default()).unwrap();
         let interp = info.interpreter.unwrap().to_string_lossy().into_owned();
         assert!(
             interp.contains("ld-linux") || interp.contains("ld.so"),
@@ -334,19 +374,19 @@ mod tests {
     fn parse_rejects_non_elf() {
         let tmp = std::env::temp_dir().join("sldd-test-notelf.txt");
         std::fs::write(&tmp, b"#!/bin/sh\necho hi\n").unwrap();
-        assert!(parse_elf(&tmp).is_err(), "expected error for non-ELF");
+        assert!(parse_elf(&tmp, &crate::elf_info::Limits::default()).is_err(), "expected error for non-ELF");
         std::fs::remove_file(&tmp).ok();
     }
 
     #[test]
     fn parse_returns_error_for_missing_file() {
-        assert!(parse_elf(Path::new("/no/such/file")).is_err());
+        assert!(parse_elf(Path::new("/no/such/file"), &crate::elf_info::Limits::default()).is_err());
     }
 
     #[test]
     fn parse_self_binary() {
         let exe = std::env::current_exe().unwrap();
-        let info = parse_elf(&exe).expect("parse self");
+        let info = parse_elf(&exe, &crate::elf_info::Limits::default()).expect("parse self");
         assert!(!info.needed.is_empty());
         assert!(info.interpreter.is_some());
     }
@@ -360,7 +400,7 @@ mod tests {
         ];
         for p in &candidates {
             if Path::new(p).exists() {
-                let info = parse_elf(Path::new(p)).expect("parse libc");
+                let info = parse_elf(Path::new(p), &crate::elf_info::Limits::default()).expect("parse libc");
                 assert_eq!(info.machine, "x86-64");
                 return;
             }
@@ -370,7 +410,7 @@ mod tests {
     #[test]
     fn parse_no_duplicate_needed() {
         let Some(ls) = find("ls") else { return };
-        let info = parse_elf(&ls).unwrap();
+        let info = parse_elf(&ls, &crate::elf_info::Limits::default()).unwrap();
         let mut seen = std::collections::HashSet::new();
         for dep in &info.needed {
             assert!(seen.insert(dep.as_str()), "duplicate DT_NEEDED: {dep}");
@@ -387,7 +427,7 @@ mod tests {
         b[4] = 2;
         b[5] = 1; // 64-bit LE
         std::fs::write(&tmp, &b).unwrap();
-        let _ = parse_elf(&tmp); // must not panic
+        let _ = parse_elf(&tmp, &crate::elf_info::Limits::default()); // must not panic
         std::fs::remove_file(&tmp).ok();
     }
 
@@ -400,7 +440,7 @@ mod tests {
             *x = ((i * 31 + 7) % 251) as u8;
         }
         std::fs::write(&tmp, &b).unwrap();
-        let _ = parse_elf(&tmp); // must not panic
+        let _ = parse_elf(&tmp, &crate::elf_info::Limits::default()); // must not panic
         std::fs::remove_file(&tmp).ok();
     }
 
@@ -487,7 +527,7 @@ mod tests {
         .unwrap();
 
         // Attempting to parse should return an error (not ELF), NOT execute it.
-        assert!(parse_elf(&script).is_err());
+        assert!(parse_elf(&script, &crate::elf_info::Limits::default()).is_err());
         assert!(!sentinel.exists(), "script was executed by sldd!");
 
         std::fs::remove_file(&script).ok();
@@ -603,7 +643,7 @@ mod tests {
         // Issue 1: PT_INTERP p_filesz = 2 GiB must not cause an allocation.
         // The cap clamps it, then read_exact fails because the file is small.
         let tmp = make_crafted_elf(2 * 1024 * 1024 * 1024, 0, 0, 0);
-        let _ = parse_elf(&tmp); // must not panic or OOM
+        let _ = parse_elf(&tmp, &crate::elf_info::Limits::default()); // must not panic or OOM
         std::fs::remove_file(&tmp).ok();
     }
 
@@ -611,7 +651,7 @@ mod tests {
     fn huge_dynamic_filesz_does_not_oom() {
         // Issue 1/2: PT_DYNAMIC p_filesz = 2 GiB.
         let tmp = make_crafted_elf(0, 2 * 1024 * 1024 * 1024, 0, 0);
-        let _ = parse_elf(&tmp);
+        let _ = parse_elf(&tmp, &crate::elf_info::Limits::default());
         std::fs::remove_file(&tmp).ok();
     }
 
@@ -653,7 +693,7 @@ mod tests {
 
         use object::elf;
         std::fs::write(&tmp, &buf).unwrap();
-        let _ = parse_elf(&tmp); // must not OOM
+        let _ = parse_elf(&tmp, &crate::elf_info::Limits::default()); // must not OOM
         std::fs::remove_file(&tmp).ok();
     }
 
@@ -674,7 +714,7 @@ mod tests {
         buf[56..58].copy_from_slice(&10u16.to_le_bytes()); // e_phnum = 10
         std::fs::write(&tmp, &buf).unwrap();
         assert!(
-            parse_elf(&tmp).is_err(),
+            parse_elf(&tmp, &crate::elf_info::Limits::default()).is_err(),
             "zero phentsize should be rejected"
         );
         std::fs::remove_file(&tmp).ok();
